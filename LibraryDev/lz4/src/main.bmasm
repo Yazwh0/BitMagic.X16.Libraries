@@ -10,7 +10,6 @@ var input = Encoding.UTF8.GetBytes("LZ4 TEST START aaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 
 input = input.Concat(input).ToArray();
 
-;var input = TestData().ToArray();
 var compressed =  new byte[LZ4Codec.MaximumOutputSize(input.Length)];
 var length = LZ4Codec.Encode(input, 0, input.Length, compressed, 0, compressed.Length, LZ4Level.L12_MAX);
 Array.Resize(ref compressed, length);
@@ -41,7 +40,7 @@ BM.X16Header();
 	jmp -loop
 
 Init.Setup();
-Lz4.Generate();
+place Lz4.code
 .scope Main
 
 .align 16
@@ -51,11 +50,3 @@ Lz4.Generate();
 .constvar string output_data = output
 .align 16
 .output:
-
-IEnumerable<byte> TestData()
-{
-	for(var i = 0; i < 1024 * 2; i++)
-	{
-		yield return (byte)((i >> 1) % 256);
-	}
-}

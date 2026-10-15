@@ -2,7 +2,8 @@
   "profiles": {
     "ZsmCompress": {
       "commandName": "Project",
-      "commandLineArgs": "-i ..\\..\\..\\AUDIOPCM.ZSM -o ..\\..\\..\\AUDIOPCM.ZSMCOMP.BIN -b 2"
+      "commandLineArgs": "-i C:\\Documents\\Source\\BitMagic.X16.Libraries\\LibraryDev\\ZsmPlayer\\AUDIOPCM.BIN -o ..\\\\..\\\\..\\\\AUDIOPCM.ZSMCOMP.BIN -b 2",
+      "commandLineArgsx": "-i ..\\..\\..\\AUDIOPCM.ZSM -o ..\\..\\..\\AUDIOPCM.ZSMCOMP.BIN -b 2"
     }
   }
 }

@@ -1,21 +1,22 @@
-﻿using System.Diagnostics;
-using System.Runtime.CompilerServices;
-using System.Security.Cryptography;
-// Needed for calling from BMASM
+﻿// Needed for calling from BMASM
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.ComponentModel;
+using System.ComponentModel.Design;
+using System.Diagnostics;
+using System.Diagnostics.Metrics;
 using System.IO;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Security;
+using System.Security.Cryptography;
 using System.Text;
 
 namespace ZsmCompress;
 
 public static class ZsmCompressor
 {
-    // output is
-
     public static byte[] Compress(byte[] inputData, int bank, int address, out int dictionarySize, out int dataSize, out int pcmSize, out string procs)
     {
         var parser = new ZsmParser(1, false);
@@ -23,7 +24,7 @@ public static class ZsmCompressor
         var (_, parsedBlocks, parsedPcmContainer, parsedPcmData) = parser.ParseStream(new MemoryStream(inputData));
         var blocks = parsedBlocks ?? new List<ZsmBlock>();
 
-        var hashCounts = new Dictionary<string, (int Count, int Index, int Address)> ();
+        var hashCounts = new Dictionary<string, (int Count, int Index, int Address)>();
         var hashSize = 0;
         var zsmBlocks = new List<int>();
 
@@ -154,6 +155,7 @@ public static class ZsmCompressor
 
                 // Record instrument address (banked)
                 inst.Address = currBankedAddress;
+                inst.LoopAddress = AddAddress(currBankedAddress, inst.LoopPoint);
 
                 // Append instrument data
                 if (inst.Data is not null && inst.Data.Length > 0)
@@ -163,45 +165,34 @@ public static class ZsmCompressor
                     currBankedAddress = AddAddress(currBankedAddress, inst.Data.Length);
                 }
 
-                sb.AppendLine(@$"
-.proc play_instrument_{inst.Index}
+                sb.AppendLine(inst.GetSproc());
+            }
 
-    lda #$00 ; initial length for start             MAKE THIS CALL NOW??
-    sta tick:initial_playback_part_length
+            sb.AppendLine(".pcmrates_rate:");
+            foreach (var i in pcmContainer.PcmVariableRates.Values)
+            {
+                sb.AppendLine($"    .byte ${i.Rate:X2}");
+            }
+            sb.AppendLine(".pcmrates_framecounter:");
+            foreach (var i in pcmContainer.PcmVariableRates.Values)
+            {
+                sb.AppendLine($"    .byte ${i.FrameCount:X2}");
+            }
+            sb.AppendLine(".instruments_table:");
+            sb.AppendLine("    .word pcm_no_instrument");
+            foreach (var inst in pcmContainer.Instruments.OrderBy(i => i.Index))
+            {
+                sb.AppendLine($"    .word play_instrument_{inst.Index}");
+            }
 
-    lda #${(byte)(inst.Address & 0xff):X2} ; sample start l
-    sta sample_pointer
-
-    lda #${(byte)((inst.Address >> 8) & 0xff):X2} ; sample start m
-    sta sample_pointer + 1
-
-    lda #${(byte)((inst.Address >> 16) & 0xff):X2} ; sample start h
-    sta sample_pointer_bank
-
-    lda #$00 ; length per frame in 16 byte blocks
-    sta pcm_counter
-
-    lda #$00 ; frames
-    sta $0000
-
-    lda #$00 ; last frame count in 16 byte blocks
-    sta $0000
-
-    lda #{(inst.IsLooped ? 1 : 0)} ; has repeater
-    sta $0000
-
-    lda #$00 ; loop start l
-    sta $0000
-    lda #$00  ; loop start m    sta sample_pointer
-    sta $0000
-    lda #$00  ; loop start h
-    sta $0000
-
-    rts
-
-.endproc
-");
-
+            sb.AppendLine(".instruments_loop_table:");
+            sb.AppendLine("    .word tick:pcm_all_done");
+            foreach (var inst in pcmContainer.Instruments.OrderBy(i => i.Index))
+            {
+                if (inst.IsLooped)
+                    sb.AppendLine($"    .word loop_instrument_{inst.Index}");
+                else
+                    sb.AppendLine($"    .word tick:pcm_no_loop");
             }
 
             procs = sb.ToString();
@@ -240,6 +231,19 @@ internal sealed record ZsmHeader(
     ushort TickRate
 );
 
+internal sealed record PcmInstrumentEvent
+(
+    byte Rate,
+    byte AudioCtrl,
+    bool InstrumentEvent
+);
+
+internal sealed record PcmVariableRate
+(
+    byte Rate,
+    byte FrameCount
+);
+
 [DebuggerDisplay("Length={Length} Hash={DataHashHex,nq}")]
 internal sealed record ZsmBlock(
     long Offset,     // file offset where block starts (relative to file start)
@@ -275,17 +279,75 @@ internal sealed record PcmInstrument(
     int Length,     // length in bytes
     bool IsLooped,
     int LoopPoint,  // offset into this instrument's sample (relative)
+    bool IsMultiRate,
     byte[] Data     // the actual PCM bytes for this instrument
 )
 {
     // Filled by CreatZsmComp when the PCM blob is appended.
     public int Address { get; set; } = 0;
+    public int LoopAddress { get; set; } = 0;
+    public int TotalBlockCounter => ((Length >> 4) & 0x0ff) == 0 ? (Length >> 4) : (Length >> 4) + 0x0100; // needs to be fixed for dec\dec instructions
+    public int LoopBlockCounter => (((Length - LoopPoint) >> 4) & 0x0ff) == 0 ? ((Length - LoopPoint) >> 4) : ((Length - LoopPoint) >> 4) + 0x0100; // needs to be fixed for dec\dec instructions
+    public byte Rate { get; set; } = 0;
+    public byte BlockPerFrame { get; set; } = 0;
+
+    public string GetSproc()
+    {
+        return @$"
+.proc play_instrument_{Index}
+
+    stx tick:loop_instrument_index
+
+    ; 16byte block count
+    {(SetOrStz((byte)(TotalBlockCounter & 0xff), "pcm_block_counter"))}
+    {(SetOrStz((byte)((TotalBlockCounter & 0xff00) >> 8), "pcm_block_counter + 1"))}
+    {(IsMultiRate ? @"
+    jsr get_byte
+    ; look up .A in the rate lookup
+    tax
+    lda pcmrates_rate, x
+    sta AUDIO_RATE
+    lda pcmrates_framecounter, x
+    sta tick:pcm_counter
+" : @$"
+    {(SetOrStz(Rate, "AUDIO_RATE"))}
+    {(SetOrStz(BlockPerFrame, "tick:pcm_counter"))}
+    ")}
+    lda #${(byte)(Address & 0xf0):X2} ; sample start l
+    ldx #${(byte)((Address >> 8) & 0xff):X2} ; sample start m
+    ldy #${(byte)((Address >> 16) & 0xff):X2} ; sample start h
+
+    jmp tick:pcm_sample_return
+
+.endproc
+{(IsLooped ? $@"
+.proc loop_instrument_{Index}
+
+    {(SetOrStz((byte)(LoopBlockCounter & 0xff), "pcm_block_counter"))}
+    {(SetOrStz((byte)((LoopBlockCounter & 0xff00) >> 8), "pcm_block_counter + 1"))}
+
+    {(SetOrStz((byte)(LoopAddress & 0xf0), "pcm_sample_pointer"))}
+    {(SetOrStz((byte)((LoopAddress >> 8) & 0xff), "pcm_sample_pointer + 1"))}
+    {(SetOrStz((byte)((LoopAddress >> 16) & 0xff), "tick:pcm_sample_bank"))}
+
+    tax
+
+    jmp tick:pcm_not_done
+
+.endproc" : "")}
+";
+    }
+
+    private string SetOrStz(byte value, string destination) => value == 0 ? $"stz {destination}" : $"ldy #${value:X2}\n    sty {destination}";
 }
 
 internal sealed record PcmContainer(
     byte LastIndex,
     List<PcmInstrument> Instruments
-);
+)
+{
+    public Dictionary<int, PcmVariableRate>? PcmVariableRates { get; set; } = null;
+};
 
 /// <summary>
 /// Parses a ZSM file and splits the music stream into blocks that end in a "pause".
@@ -344,99 +406,51 @@ internal sealed class ZsmParser
 
         var header = new ZsmHeader(version, loopPoint, pcmOffset, fmMask, psgMask, tickRate);
 
-        var blocks = new List<ZsmBlock>();
-        using var current = new MemoryStream();
-
-        long blockStartOffset = absOffset; // music stream begins immediately after header (offset 16)
-        int b;
+        // Pre-parse PCM section (if present) before music parsing so instrument definitions are available.
         PcmContainer? pcmContainer = null;
         byte[]? pcmData = null;
 
-        while (true)
+        if (header.PcmOffset != 0)
         {
-            b = ReadByteOrThrow(stream, ref absOffset);
-
-            if (b >= 0x00 && b <= 0x3F)
+            // If the input stream is not seekable, copy remaining bytes into a MemoryStream so we can seek.
+            if (!stream.CanSeek)
             {
-                // PSG write: 1 data byte follows
-                // include opcode and data byte
-                current.WriteByte((byte)b);
-                int d = ReadByteOrThrow(stream, ref absOffset);
-                current.WriteByte((byte)d);
-                continue;
+                var rest = new MemoryStream();
+                stream.CopyTo(rest);
+                var all = new byte[16 + rest.Length];
+                Array.Copy(tmp, 0, all, 0, 16);
+                Array.Copy(rest.ToArray(), 0, all, 16, (int)rest.Length);
+                stream = new MemoryStream(all);
+                absOffset = 16;
             }
-            else if (b == 0x40)
+
+            // At this point stream is seekable. Parse PCM header/data from header.PcmOffset, then restore position.
+            long savedPos = stream.Position;
+            long savedAbs = absOffset;
+
+            long pcmHeaderAbs = header.PcmOffset;
+            if (!(pcmHeaderAbs < 0 || pcmHeaderAbs > stream.Length))
             {
-                // EXTCMD marker: next byte = ccnnnnnn, n = count of ext bytes
-                int extHdr = ReadByteOrThrow(stream, ref absOffset);
-                int n = extHdr & 0x3F;
-                if (_includeExtCmds)
+                stream.Position = pcmHeaderAbs;
+                absOffset = pcmHeaderAbs;
+
+                // Read 4 bytes for PCM header signature + last index
+                var phdr = new byte[4];
+                bool headerRead = false;
+                try
                 {
-                    // include opcode, ext header and ext bytes
-                    current.WriteByte((byte)b);
-                    current.WriteByte((byte)extHdr);
-                    if (n > 0) ReadAndWrite(stream, current, n, ref absOffset);
+                    ReadExactly(stream, phdr, 0, 4, ref absOffset);
+                    headerRead = true;
                 }
-                else
+                catch (EndOfStreamException)
                 {
-                    // consume ext bytes but do not include them in block data
-                    if (n > 0) ReadAndDiscard(stream, n, ref absOffset);
+                    // no PCM header present
+                    pcmData = null;
+                    headerRead = false;
                 }
-                continue;
-            }
-            else if (b >= 0x41 && b <= 0x7F)
-            {
-                // FM write: lower 6 bits = n, followed by 2*n bytes (reg/value pairs)
-                int n = b & 0x3F;
-                int bytesToRead = 2 * n;
-                // include opcode and following register/value bytes
-                current.WriteByte((byte)b);
-                if (bytesToRead > 0) ReadAndWrite(stream, current, bytesToRead, ref absOffset);
-                continue;
-            }
-            else if (b == 0x80)
-            {
-                // EOF music stream marker - treat as pause terminator; finalize current block (if any)
-                // include the 0x80 byte
-                current.WriteByte((byte)b);
-                FinalizeCurrentBlock(blocks, current, blockStartOffset, endsWithPause: true, pauseTicks: -1);
 
-                // Attempt to parse PCM header/data according to spec if present.
-                if (header.PcmOffset != 0)
+                if (headerRead)
                 {
-                    long pcmHeaderAbs = header.PcmOffset; // absolute offset from start of ZSM header (file)
-                    // Try to position to pcmHeaderAbs
-                    if (stream.CanSeek)
-                    {
-                        stream.Position = pcmHeaderAbs;
-                        absOffset = pcmHeaderAbs;
-                    }
-                    else
-                    {
-                        if (pcmHeaderAbs > absOffset)
-                        {
-                            // read and discard until we reach pcmHeaderAbs
-                            ReadAndDiscard(stream, (int)(pcmHeaderAbs - absOffset), ref absOffset);
-                        }
-                        else if (pcmHeaderAbs < absOffset)
-                        {
-                            // cannot seek backwards on non-seekable stream; we'll attempt to parse at current position
-                            // but prefer to fail-safe by checking magic before trusting header.
-                        }
-                    }
-
-                    // Read 4 bytes for PCM header signature + last index
-                    var phdr = new byte[4];
-                    try
-                    {
-                        ReadExactly(stream, phdr, 0, 4, ref absOffset);
-                    }
-                    catch (EndOfStreamException)
-                    {
-                        // no PCM header present
-                        break;
-                    }
-
                     if (phdr[0] == (byte)'P' && phdr[1] == (byte)'C' && phdr[2] == (byte)'M')
                     {
                         byte lastIndex = phdr[3];
@@ -451,9 +465,6 @@ internal sealed class ZsmParser
                             ReadExactly(stream, fullHeader, 4, pcmHeaderSize - 4, ref absOffset);
                         }
 
-                        // Calculate sample data start (absolute)
-                        long sampleDataAbs = (stream.CanSeek ? stream.Position : absOffset);
-
                         // Read the remaining bytes as PCM sample blob
                         using var pcmStream = new MemoryStream();
                         var buf = new byte[4096];
@@ -466,12 +477,12 @@ internal sealed class ZsmParser
 
                         pcmData = pcmStream.Length == 0 ? Array.Empty<byte>() : pcmStream.ToArray();
 
-                        // Parse instrument entries
+                        // Parse instrument entries (initially set IsMultiRate = false; we'll update after music parse)
                         var instruments = new List<PcmInstrument>(instrumentCount);
                         for (int i = 0; i < instrumentCount; i++)
                         {
                             int baseOff = 4 + (i * 16);
-                            byte instIndex = fullHeader[baseOff + 0];
+                            byte instIndex = (byte)(fullHeader[baseOff + 0] + 1);
                             byte audioCtrl = fullHeader[baseOff + 1];
                             int off24 = ReadLe24(fullHeader, baseOff + 2);   // offset into pcm data blob
                             int len24 = ReadLe24(fullHeader, baseOff + 5);   // length
@@ -493,6 +504,7 @@ internal sealed class ZsmParser
                             if (len24 > 0)
                                 Array.Copy(pcmData!, off24, instData, 0, len24);
 
+                            // Initially set IsMultiRate = false; we'll compute this after parsing the music stream (we need instrument playback events).
                             instruments.Add(new PcmInstrument(
                                 instIndex,
                                 is16,
@@ -501,6 +513,7 @@ internal sealed class ZsmParser
                                 len24,
                                 isLooped,
                                 loopPt,
+                                false,
                                 instData
                             ));
                         }
@@ -509,55 +522,538 @@ internal sealed class ZsmParser
                     }
                     else
                     {
-                        // Not a valid PCM header; treat as no PCM present.
-                        // We already consumed those 4 bytes, but return whatever remains as pcmData if any.
+                        // Not a valid PCM header; treat as raw remaining data
                         using var remaining = new MemoryStream();
                         // include the 4 bytes already read
                         remaining.Write(phdr, 0, 4);
-                        var buf = new byte[4096];
+                        var buf2 = new byte[4096];
                         int r2;
-                        while ((r2 = stream.Read(buf, 0, buf.Length)) > 0)
+                        while ((r2 = stream.Read(buf2, 0, buf2.Length)) > 0)
                         {
-                            remaining.Write(buf, 0, r2);
+                            remaining.Write(buf2, 0, r2);
                             absOffset += r2;
                         }
                         pcmData = remaining.Length == 0 ? null : remaining.ToArray();
                     }
                 }
-                else
+            }
+
+            // restore stream position to where music parsing should continue (immediately after header)
+            stream.Position = savedPos;
+            absOffset = savedAbs;
+        }
+
+        using var current = new MemoryStream();
+
+        // two-pass parsing helpers and orchestration
+        var playbackTicks = new List<int>();
+        for (var i = 0; i <= 128; i++)
+        {
+            if (i == 0)
+            {
+                playbackTicks.Add(0);
+                continue;
+            }
+
+            playbackTicks.Add((int)(((25000000.0 / 512.0) * (i / 128.0)) / 60 / 16) - 0);
+        }
+
+        // Read music bytes into memory (up to and including 0x80). Use pcm offset when available to read in one operation.
+        long musicStartAbs = absOffset;
+        var musicBytes = ReadMusicBytes(stream, ref absOffset, header.PcmOffset);
+
+        // First pass: collect EXTCMD-related PCM events
+        var pcmInstrumentEvents = AnalyzePcmInstrumentEvents(musicBytes);
+
+        // Update container to set IsMultiRate flags
+        pcmContainer = UpdateInstrumentMultiRate(pcmContainer, pcmInstrumentEvents);
+
+        // Build pcmVariableRate table now that IsMultiRate is known
+        pcmContainer.PcmVariableRates = BuildPcmVariableRateTable(pcmContainer, pcmInstrumentEvents, playbackTicks);
+
+        // Second pass: construct blocks using populated pcmVariableRate
+        var parsedBlocks = BuildBlocksFromMusicBytes(musicBytes, musicStartAbs, pcmContainer, playbackTicks);
+
+        return (header, parsedBlocks, pcmContainer, pcmData);
+    }
+
+    // Read music bytes into a list until EOF marker (0x80) is read.
+    // If pcmHeaderAbs > 0 and stream is seekable and pcmHeaderAbs lies after current absOffset,
+    // read the entire music region in one ReadExactly operation to preserve offsets and improve reliability.
+    private static List<byte> ReadMusicBytes(Stream stream, ref long absOffset, int pcmHeaderAbs)
+    {
+        // If we know where the PCM header begins and the stream is seekable, read the block directly.
+        if (pcmHeaderAbs > 0 && stream.CanSeek)
+        {
+            long toReadLong = (long)pcmHeaderAbs - absOffset;
+            if (toReadLong > 0 && toReadLong <= int.MaxValue)
+            {
+                var buf = new byte[(int)toReadLong];
+                ReadExactly(stream, buf, 0, buf.Length, ref absOffset);
+                return buf.ToList();
+            }
+            // fall-through to scanning if pcmHeaderAbs <= absOffset or too large
+        }
+
+        // Fallback: read byte-by-byte until 0x80 found (works for non-seekable streams)
+        var musicBytes = new List<byte>();
+        while (true)
+        {
+            int v = ReadByteOrThrow(stream, ref absOffset);
+            musicBytes.Add((byte)v);
+            if (v == 0x80) break;
+        }
+        return musicBytes;
+    }
+
+    // First-pass analysis: scan music bytes and record EXTCMD PCM events per instrument index.
+    private static Dictionary<int, List<PcmInstrumentEvent>> AnalyzePcmInstrumentEvents(List<byte> musicBytes)
+    {
+        var pcmInstrumentEvents = new Dictionary<int, List<PcmInstrumentEvent>>();
+
+        int rate = -1;
+        int audio_ctrl = -1;
+        int current_instrument = -1;
+        var hasInstrument = false;
+        var hasPcm = false;
+
+        int iPtr = 0;
+        while (iPtr < musicBytes.Count)
+        {
+            int opcode = musicBytes[iPtr++];
+            if (opcode >= 0x00 && opcode <= 0x3F)
+            {
+                // PSG write: skip next data byte
+                if (iPtr < musicBytes.Count) iPtr++;
+                continue;
+            }
+            else if (opcode == 0x40)
+            {
+                if (iPtr >= musicBytes.Count) break; // malformed/truncated
+
+                int extHdr = musicBytes[iPtr++];
+                int n = extHdr & 0x3F;
+                if ((extHdr & 0xc0) != 0)
                 {
-                    // pcmOffset == 0: no PCM header present. Nothing to do.
+                    var extCommand = musicBytes.Skip(iPtr).Take(n).ToArray();
+                    //Console.WriteLine($"SKP : {string.Join(" ", extCommand.Select(i => $"${i:X2}"))}");
+
+                    // skip non PCM Ext Commands
+                    iPtr += n;
+                    continue;
                 }
 
-                // Done parsing
+                if (n > 0)
+                {
+                    if (iPtr + n > musicBytes.Count) break; // malformed
+                    var extCommand = musicBytes.Skip(iPtr).Take(n).ToArray();
+                    iPtr += n;
+
+                    var instrument = -1;
+                    for (var k = 0; k < extCommand.Length; k += 2)
+                    {
+                        var cmd = extCommand[k];
+                        var val = extCommand[k + 1];
+                        switch (cmd)
+                        {
+                            case 0x00:
+                                audio_ctrl = val & 0x7f;
+                                break;
+                            case 0x01:
+                                rate = val;
+                                break;
+                            case 0x02:
+                                instrument = val + 1;
+                                break;
+                        }
+                    }
+
+                    var instrumentPlayEvent = instrument != -1;
+                    if (instrument != -1)
+                        current_instrument = instrument;
+
+                    // record an event for the current instrument
+                    var toAdd = new PcmInstrumentEvent((byte)rate, (byte)audio_ctrl, instrumentPlayEvent);
+
+                    if (pcmInstrumentEvents.ContainsKey(current_instrument))
+                    {
+                        var existing = pcmInstrumentEvents[current_instrument];
+                        // 29, 11
+                        if (!existing.Exists(e => e.Rate == toAdd.Rate && e.AudioCtrl == toAdd.AudioCtrl && e.InstrumentEvent == toAdd.InstrumentEvent))
+                            existing.Add(toAdd);
+                    }
+                    else
+                    {
+                        pcmInstrumentEvents.Add(current_instrument, new List<PcmInstrumentEvent> { toAdd });
+                    }
+                }
+
+                continue;
+            }
+            else if (opcode >= 0x41 && opcode <= 0x7F)
+            {
+                int n = opcode & 0x3F;
+                int bytesToSkip = 2 * n;
+                iPtr += bytesToSkip;
+                continue;
+            }
+            else if (opcode == 0x80)
+            {
+                // EOF
                 break;
             }
-            else if (b >= 0x81 && b <= 0xFF)
+            else if (opcode >= 0x81 && opcode <= 0xFF)
             {
+                hasPcm = false;
+                hasInstrument = false;
+                // Delay command; single byte
+                continue;
+            }
+            else
+            {
+                // unknown opcode; treat as single byte
+                continue;
+            }
+        }
+
+        return pcmInstrumentEvents;
+    }
+
+    // Update the PcmContainer instruments' IsMultiRate flag based on recorded events.
+    // Returns new container instance if updated; otherwise original.
+    private static PcmContainer? UpdateInstrumentMultiRate(PcmContainer? pcmContainer, Dictionary<int, List<PcmInstrumentEvent>> pcmInstrumentEvents)
+    {
+        if (pcmContainer is null) return null;
+
+        var updated = pcmContainer.Instruments.Select(inst =>
+        {
+            bool isMulti = false;
+            if (pcmInstrumentEvents.TryGetValue(inst.Index, out var events))
+            {
+                var instrEvents = events.Where(e => e.InstrumentEvent).ToList();
+                if (instrEvents.Count > 0 && instrEvents.Select(e => e.Rate).Distinct().Count() > 1)
+                    isMulti = true;
+            }
+            return inst with { IsMultiRate = isMulti };
+        }).ToList();
+
+        return new PcmContainer(pcmContainer.LastIndex, updated);
+    }
+
+    // Build the pcmVariableRate table from recorded events and instrument properties.
+    private static Dictionary<int, PcmVariableRate> BuildPcmVariableRateTable(PcmContainer? pcmContainer, Dictionary<int, List<PcmInstrumentEvent>> pcmInstrumentEvents, List<int> playbackTicks)
+    {
+        var pcmVariableRate = new Dictionary<int, PcmVariableRate>();
+
+        if (pcmContainer is null)
+        {
+            // If no pcm container, only non-instrument events could create entries (not applicable here)
+            return pcmVariableRate;
+        }
+
+        foreach (var kv in pcmInstrumentEvents)
+        {
+            int instIndex = kv.Key;
+            var events = kv.Value;
+            var inst = pcmContainer.Instruments.Find(ii => ii.Index == instIndex);
+
+            foreach (var ev in events)
+            {
+                bool shouldAddRate = false;
+                if (inst is not null)
+                {
+                    if (ev.InstrumentEvent && inst.IsMultiRate) shouldAddRate = true;
+                    if (!ev.InstrumentEvent) shouldAddRate = true;
+                }
+                else
+                {
+                    // instrument not found, keep old behaviour: add for non-instrument events
+                    if (!ev.InstrumentEvent) shouldAddRate = true;
+                }
+
+                // compute frame count using playbackTicks and instrument properties
+                int multiplier = 1;
+                if (inst is not null)
+                    multiplier = (inst.Is16Bit ? 2 : 1) * (inst.IsStereo ? 2 : 1);
+
+                int idx = ev.Rate * multiplier;
+
+                if (idx < 0 || idx >= playbackTicks.Count)
+                    throw new Exception("calculated index is out of bounds");
+
+                if (shouldAddRate)
+                {
+                    var toAddRate = new PcmVariableRate(ev.Rate, (byte)playbackTicks[idx]);
+                    if (!pcmVariableRate.Values.Any(e => e.Rate == toAddRate.Rate && e.FrameCount == toAddRate.FrameCount))
+                        pcmVariableRate.Add(pcmVariableRate.Count, toAddRate);
+                }
+                else
+                {
+                    if (inst != null)
+                    {
+                        inst.Rate = ev.Rate;
+                        inst.BlockPerFrame = (byte)(playbackTicks[idx]);
+                    }
+                }
+            }
+        }
+
+        return pcmVariableRate;
+    }
+
+    // Second pass: build ZsmBlocks from music bytes using pcmVariableRate table and include/exclude EXTCMD as configured.
+    private List<ZsmBlock> BuildBlocksFromMusicBytes(List<byte> musicBytes, long musicStartAbs, PcmContainer? pcmContainer, List<int> playbackTicks)
+    {
+        var blocks = new List<ZsmBlock>();
+        using var current = new MemoryStream();
+
+        int ptr = 0;
+        long currBlockStartIndex = 0; // in musicBytes (index)
+
+        int rate = -1;
+        int audio_ctrl = -1;
+        int current_instrument = -1;
+        int rateIndex = -1;
+        var instrumentPlayEvent = false;
+        var hasPcm = false;
+        //Console.WriteLine();
+
+        while (ptr < musicBytes.Count)
+        {
+            int opcode = musicBytes[ptr++];
+            if (opcode >= 0x00 && opcode <= 0x3F)
+            {
+                // PSG write: include opcode and data byte
+                //Console.Write($"PSG : ${opcode:X2}");
+                current.WriteByte((byte)opcode);
+                if (ptr < musicBytes.Count)
+                {
+                    //Console.Write($" ${musicBytes[ptr]:X2}");
+                    current.WriteByte(musicBytes[ptr++]);
+                }
+                //Console.WriteLine();
+                continue;
+            }
+            else if (opcode == 0x40)
+            {
+                // EXTCMD
+                if (ptr >= musicBytes.Count) break;
+
+                //Console.WriteLine($"<<< : ${opcode:X2}");
+                //Console.WriteLine($"<<< : ${musicBytes[ptr]:X2}");
+
+                int extHdr = musicBytes[ptr++];
+                int n = extHdr & 0x3F;
+                if ((extHdr & 0xc0) != 0)
+                {
+                    var extCommand = musicBytes.Skip(ptr).Take(n).ToArray();
+                    //Console.WriteLine($"SKP : {string.Join(" ", extCommand.Select(i => $"${i:X2}"))}");
+
+                    // skip non PCM Ext Commands
+                    ptr += n;
+                    continue;
+                }
+
+
+                if (_includeExtCmds)
+                {
+                    // include opcode, ext header and ext bytes
+                    current.WriteByte((byte)opcode);
+                    current.WriteByte((byte)extHdr);
+                    for (int k = 0; k < n && ptr < musicBytes.Count; k++)
+                    {
+                        current.WriteByte(musicBytes[ptr++]);
+                    }
+                }
+                else
+                {
+                    if (n > 0)
+                    {
+                        hasPcm = true;
+                        if (ptr + n > musicBytes.Count) break;
+                        var extCommand = musicBytes.Skip(ptr).Take(n).ToArray();
+                        //Console.WriteLine($"<<< : {string.Join(" ", extCommand.Select(i => $"${i:X2}"))}");
+                        ptr += n;
+
+                        var instrument = -1;
+                        for (var k = 0; k < extCommand.Length; k += 2)
+                        {
+                            var cmd = extCommand[k];
+                            var val = extCommand[k + 1];
+                            switch (cmd)
+                            {
+                                case 0x00:
+                                    audio_ctrl = val & 0x7f;
+                                    break;
+                                case 0x01:
+                                    rate = val;
+                                    break;
+                                case 0x02:
+                                    instrument = val + 1;
+                                    break;
+                            }
+                        }
+
+                        instrumentPlayEvent = instrumentPlayEvent || instrument != -1;
+                        if (instrument != -1)
+                            current_instrument = instrument;
+
+                        var actInstrument = pcmContainer?.Instruments.Find(inst => inst.Index == current_instrument);
+                        if (actInstrument == null && instrument != -1)
+                            throw new Exception("Cannot find instrument");
+
+                        if (actInstrument != null)
+                        {
+                            if (actInstrument.IsMultiRate || !instrumentPlayEvent)
+                            {
+                                int multiplier = (actInstrument.Is16Bit ? 2 : 1) * (actInstrument.IsStereo ? 2 : 1);
+                                int idx = rate * multiplier;
+                                int frameCount = (idx >= 0 && idx < playbackTicks.Count) ? playbackTicks[idx] : 0;
+                                var toAddRate = new PcmVariableRate((byte)rate, (byte)frameCount);
+
+                                // Find index in pcmVariableRate that matches
+                                var found = pcmContainer.PcmVariableRates.FirstOrDefault(kv => kv.Value.Rate == toAddRate.Rate && kv.Value.FrameCount == toAddRate.FrameCount);
+                                if (!found.Equals(default(KeyValuePair<int, PcmVariableRate>)))
+                                    rateIndex = found.Key;
+                            }
+                        }
+                        else
+                        {
+                            // actInstrument == null: if this is non-instrument event, we still may have built a pcmVariableRate entry earlier
+                            if (!instrumentPlayEvent)
+                            {
+                                var toAddRate = new PcmVariableRate((byte)rate, (byte)(playbackTicks[Math.Min(rate, playbackTicks.Count - 1)]));
+                                var found = pcmContainer.PcmVariableRates.FirstOrDefault(kv => kv.Value.Rate == toAddRate.Rate && kv.Value.FrameCount == toAddRate.FrameCount);
+                                if (!found.Equals(default(KeyValuePair<int, PcmVariableRate>)))
+                                    rateIndex = found.Key;
+                            }
+                        }
+
+                        // Write compacted EXTCMD representation (original behavior)
+
+                        //Console.Write("PCM : $40");
+                        current.WriteByte(0x40); // PCM
+
+                        //var actInstrument = pcmContainer?.Instruments.Find(inst => inst.Index == current_instrument);
+                        //if (actInstrument == null && current_instrument != -1)
+                        //    throw new Exception("Cannot find instrument");
+
+                        if (instrumentPlayEvent)
+                        {
+                            //Console.Write($" ${(byte)(actInstrument is not null ? ((actInstrument.Index << 4) + (audio_ctrl & 0x0f)) : (audio_ctrl & 0x0f)):X2}");
+                            current.WriteByte((byte)(actInstrument is not null ? ((actInstrument.Index << 4) + (audio_ctrl & 0x0f)) : (audio_ctrl & 0x0f)));
+                            if (actInstrument != null && actInstrument.IsMultiRate)
+                            {
+                                //Console.Write($" ${rateIndex:X2}");
+                                current.WriteByte((byte)(rateIndex));
+                            }
+                        }
+                        else
+                        {
+                            //Console.Write($" ${audio_ctrl & 0x0f:X2}");
+                            //Console.Write($" ${rateIndex:X2}");
+                            //                            Console.Write($" ${0xfe:X2}");
+                            current.WriteByte((byte)(audio_ctrl & 0x0f));
+                            current.WriteByte((byte)(rateIndex));
+                            //                            current.WriteByte((byte)0xfe);
+                        }
+                        //Console.WriteLine();
+                    }
+                }
+                continue;
+            }
+            else if (opcode >= 0x41 && opcode <= 0x7F)
+            {
+                // FM write: lower 6 bits = n, followed by 2*n bytes (reg/value pairs)
+                int n = opcode & 0x3F;
+                int bytesToRead = 2 * n;
+                // include opcode and following register/value bytes
+                //Console.Write($"FM: ${opcode:X2}");
+                current.WriteByte((byte)opcode);
+                for (int k = 0; k < bytesToRead && ptr < musicBytes.Count; k++)
+                {
+                    current.WriteByte(musicBytes[ptr++]);
+                    //Console.Write($" {musicBytes[ptr]:X2}");
+                }
+                //Console.WriteLine();
+                continue;
+            }
+            else if (opcode == 0x80)
+            {
+                //Console.WriteLine("EOF");
+                // EOF music stream marker - treat as pause terminator; finalize current block (if any)
+                current.WriteByte((byte)opcode);
+
+                // block start absolute offset is musicStartAbs + currBlockStartIndex
+                long absBlockStart = musicStartAbs + currBlockStartIndex;
+                FinalizeCurrentBlock(blocks, current, absBlockStart, endsWithPause: true, pauseTicks: -1);
+
+                break;
+            }
+            else if (opcode >= 0x81 && opcode <= 0xFF)
+            {
+                //if (hasPcm)
+                //{
+                //    Console.WriteLine("needs to be reflected in the init pass");
+                //    Console.Write("PCM : $40");
+                //    current.WriteByte(0x40); // PCM
+
+                //    var actInstrument = pcmContainer?.Instruments.Find(inst => inst.Index == current_instrument);
+                //    if (actInstrument == null && current_instrument != -1)
+                //        throw new Exception("Cannot find instrument");
+
+                //    if (instrumentPlayEvent)
+                //    {
+                //        Console.Write($" ${(byte)(actInstrument is not null ? ((actInstrument.Index << 4) + (audio_ctrl & 0x0f)) : (audio_ctrl & 0x0f)):X2}");
+                //        current.WriteByte((byte)(actInstrument is not null ? ((actInstrument.Index << 4) + (audio_ctrl & 0x0f)) : (audio_ctrl & 0x0f)));
+                //        if (actInstrument != null && actInstrument.IsMultiRate)
+                //        {
+                //            Console.Write($" ${rateIndex:X2}");
+                //            current.WriteByte((byte)rateIndex);
+                //        }
+                //    }
+                //    else
+                //    {
+                //        Console.Write($" ${audio_ctrl & 0x0f:X2}");
+                //        Console.Write($" ${rateIndex:X2}");
+                //        Console.Write($" ${0xfe:X2}");
+                //        current.WriteByte((byte)(audio_ctrl & 0x0f));
+                //        current.WriteByte((byte)rateIndex);
+                //        current.WriteByte((byte)0xfe);
+                //    }
+                //    Console.WriteLine();
+                //}
+
                 // Delay command; value = lower 7 bits
-                int ticks = b & 0x7F;
-                // include the delay byte in the current block data
-                current.WriteByte((byte)b);
+                int ticks = opcode & 0x7F;
+                current.WriteByte((byte)opcode);
+                //Console.WriteLine($"EOL : ${opcode:X2}");
+                //Console.WriteLine("------- EOL -------");
                 if (ticks >= _minPauseTicks)
                 {
                     // finalize block including this delay byte
-                    FinalizeCurrentBlock(blocks, current, blockStartOffset, endsWithPause: true, pauseTicks: ticks);
+                    long absBlockStart = musicStartAbs + currBlockStartIndex;
+                    FinalizeCurrentBlock(blocks, current, absBlockStart, endsWithPause: true, pauseTicks: ticks);
+
                     // prepare for next block
-                    blockStartOffset = absOffset; // next byte will be start of next block
+                    currBlockStartIndex = ptr; // next byte index in musicBytes
                 }
-                // else continue accumulating into same block
+
+                instrumentPlayEvent = false;
+                hasPcm = false;
+                rateIndex = -1;
+
                 continue;
             }
             else
             {
                 // unknown opcode (should not happen by spec), treat it as single byte and include it
-                current.WriteByte((byte)b);
+                current.WriteByte((byte)opcode);
                 continue;
             }
         }
 
-        // If there is leftover bytes after EOF marker in current MemoryStream they were finalized on EOF.
-        return (header, blocks, pcmContainer, pcmData);
+        return blocks;
     }
 
     private static void FinalizeCurrentBlock(List<ZsmBlock> blocks, MemoryStream current, long startOffset, bool endsWithPause, int pauseTicks)

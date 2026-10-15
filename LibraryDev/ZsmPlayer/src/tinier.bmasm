@@ -10,11 +10,11 @@ include "../../../apps/ZsmCompress/ZsmCompress.cs";
 ; -- Compress ZSM binary
 var zsmRamBank = 2;
 var zsmCompFilename = "AUDCOMP.BIN";
-var zsmCompFile = ZsmCompressor.Compress(File.ReadAllBytes(@"../AUDIO.BIN"), zsmRamBank, 0xa000, out var dictionarySize, out var dataSize);
+var zsmCompFile = ZsmCompressor.Compress(File.ReadAllBytes(@"../AUDIOPCM.BIN"), zsmRamBank, 0xa000, out var dictionarySize, out var dataSize, out var pcmSize, out var instrumentCode);
 File.WriteAllBytes(@$"../{zsmCompFilename}", zsmCompFile);
 
 ; -- Setup ZsmTinier for this specific track
-ZsmTinier.Create().WithPsg().UseZp().UseRamBank(zsmRamBank).Build();
+ZsmTinier.Create().WithPsg().UseZp().WithPcm().UseRamBank(zsmRamBank).Build();
 
 !segment ZP $02
 !segment Main
@@ -24,7 +24,7 @@ BM.X16Header();
 	sei
 
 	lda DC_VIDEO
-	and #$08		; turn everything off
+	and #$0f		; turn everything off
 	sta DC_VIDEO
 
 	lda #1 << 1
@@ -53,6 +53,7 @@ BM.X16Header();
 
 	lda #1
 	sta DC_BORDER
+	sec
 	jsr ZsmPlayer:tick
 	stz DC_BORDER
 	jmp -loop
@@ -89,5 +90,8 @@ BM.X16Header();
 ; ----- Place library code here
 Init.Setup();
 BM.Bytes("     ZSM PLAYER >>>>>");
-ZsmTinier.Generate();
+place ZsmTinier.code
 BM.Bytes("<<<<<<<<");
+
+.scope ZsmPlayer
+@(instrumentCode)

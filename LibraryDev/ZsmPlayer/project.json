@@ -2,21 +2,21 @@
   "files": [
     {
       "type": "bitmagic",
-      "filename": "src/tiny.bmasm"
+      "filename": "src/tinier.bmasm"
     }
   ],
   "outputFolder": "app",
-  "autobootFile": "TINY.PRG",
+  "autobootFile": "TINIER.PRG",
   "memoryFillValue": 192,
   "windowScale": 2,
   "compileOptions": {
     "binFolder": "bin",
     "displaySegments": true,
-    "displayVariables": true,
+    "displayVariables": false,
     "saveGeneratedBmasm": true,
     "saveGeneratedTemplate": true,
     "savePreGeneratedTemplate": true,
-    "rebuild": false
+    "rebuild": true
   },
   "sdCardFiles": [
     {
@@ -32,5 +32,5 @@
       "destination": "AUDIOPCM.BIN"
     }
   ],
-  "_sdCardOutput": "zsmcomp.sdcard.bin.zip"
+  "_sdCardOutput": "zsmcomp.sdcard.bin"
 }

@@ -1,75 +1,22 @@
+file library
+
 import BM="BM.bmasm";
 import Init="Initialisation.bmasm";
 
-public static void Setup()
-{
+section code
+var UsesYm = Settings.UsesYm;
+var UsesPsg = Settings.UsesPsg;
+var UsesExtCommands = Settings.UsesExtCommands;
+var UsingZp = Settings.UsingZp;
+var RamBank = Settings.RamBank;
 
+if (!Settings.HasOverrides)
+{
+    UsesYm = true;
+    UsesPsg = true;
+    UsesExtCommands = true;
+    UsingZp = false;
 }
-
-private static Action? Proc = null;
-
-public static ZsmPlayer Create()
-{
-    return new ZsmPlayer();
-}
-
-public class ZsmPlayer
-{
-    private bool UsesYm = false;
-    private bool UsesPsg = false;
-    private bool UsesExtCommands = false;
-    private bool UsingZp = false;
-    private int RamBank = -1;
-
-    private bool HasOverrides = false;
-
-    public ZsmPlayer WithYm()
-    {
-        UsesYm = true;
-        HasOverrides = true;
-        return this;
-    }
-
-    public ZsmPlayer WithPsg()
-    {
-        UsesPsg = true;
-        HasOverrides = true;
-        return this;
-    }
-
-    public ZsmPlayer WithExtCommands()
-    {
-        UsesExtCommands = true;
-        HasOverrides = true;
-        return this;
-    }
-
-    public ZsmPlayer UseZp()
-    {
-        UsingZp = true;
-        HasOverrides = true;
-        return this;
-    }
-
-    public ZsmPlayer UseRamBank(int bank)
-    {
-        RamBank = bank;
-        HasOverrides = true;
-        return this;
-    }
-
-    public void Build()
-    {
-        Proc = () =>
-        {
-
-        if (!HasOverrides)
-        {
-            UsesYm = true;
-            UsesPsg = true;
-            UsesExtCommands = true;
-            UsingZp = false;
-        }
 
 if (UsingZp)
 {
@@ -289,22 +236,69 @@ if (UsingZp)
 .endproc
 
 .endscope
-        };
+
+members
+// what the app chose with Create()...Build(), or the defaults
+private static ZsmPlayer Settings = new();
+
+public static ZsmPlayer Create()
+{
+    return new ZsmPlayer();
+}
+
+public class ZsmPlayer
+{
+    internal bool UsesYm = false;
+    internal bool UsesPsg = false;
+    internal bool UsesExtCommands = false;
+    internal bool UsingZp = false;
+    internal int RamBank = -1;
+
+    internal bool HasOverrides = false;
+
+    public ZsmPlayer WithYm()
+    {
+        UsesYm = true;
+        HasOverrides = true;
+        return this;
+    }
+
+    public ZsmPlayer WithPsg()
+    {
+        UsesPsg = true;
+        HasOverrides = true;
+        return this;
+    }
+
+    public ZsmPlayer WithExtCommands()
+    {
+        UsesExtCommands = true;
+        HasOverrides = true;
+        return this;
+    }
+
+    public ZsmPlayer UseZp()
+    {
+        UsingZp = true;
+        HasOverrides = true;
+        return this;
+    }
+
+    public ZsmPlayer UseRamBank(int bank)
+    {
+        RamBank = bank;
+        HasOverrides = true;
+        return this;
+    }
+
+    public void Build()
+    {
+        Settings = this;
     }
 }
 
-public override void Initialise()
-{
-    Setup();
-}
-
+// places the code here, the same as 'place <alias>.code'
 public void Generate()
 {
-    if (Proc == null)
-    {
-        var p = Create();
-        p.Build();
-    }
-
-    Proc();
+    Section.Get("code").Place(null, -1, Owner);
 }

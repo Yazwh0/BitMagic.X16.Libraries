@@ -1,8 +1,9 @@
+file library
+
 import BM="BM.bmasm";
 import Init="Initialisation.bmasm";
 
-public static void Setup()
-{
+section setup
 
 .segment ZP, $02, scope:FastDos
 
@@ -74,28 +75,9 @@ public static void Setup()
     .padvar uint cluster_chain
 
 .endsegment
-}
 
-private static Action? Proc = null;
-
-public static FastDos Create()
-{
-    return new FastDos();
-}
-
-public class FastDos
-{
-    internal int RamBank { get; set; } = 2;
-
-    public FastDos WithRamBank(int bank)
-    {
-        RamBank = bank;
-        return this;
-    }
-
-    public void Build()
-    {
-        Proc = () => {
+section code
+var RamBank = Settings.RamBank;
 
 .scope FastDos
     .constvar byte temp_bank @(RamBank)
@@ -1337,22 +1319,34 @@ void Deselect()
 {
     jsr deselect
 }
-};
-}
+
+members
+// what the app chose with Create()...Build(), or the defaults
+private static FastDos Settings = new();
+
+public static FastDos Create()
+{
+    return new FastDos();
 }
 
-public override void Initialise()
+public class FastDos
 {
-    Setup();
-}
+    internal int RamBank { get; set; } = 2;
 
-public void Generate()
-{
-    if (Proc == null)
+    public FastDos WithRamBank(int bank)
     {
-        var fastDos = new FastDos();
-        fastDos.Build();
+        RamBank = bank;
+        return this;
     }
 
-    Proc();
+    public void Build()
+    {
+        Settings = this;
+    }
+}
+
+// places the code here, the same as 'place FastDos.code'
+public void Generate()
+{
+    Section.Get("code").Place(null, -1, Owner);
 }

@@ -45,7 +45,6 @@ class Program
                 Console.WriteLine($"Input Size        : {inputData.Length:#,##0} bytes.");
                 Console.WriteLine($"Dictionary Size   : {dictionarySize:#,##0} bytes. ({dictionarySize / (double)compressedData.Length:0.0%} of output)");
                 Console.WriteLine($"Data Size         : {dataSize:#,##0} bytes. ({dataSize / (double)compressedData.Length:0.0%} of output)");
-                Console.WriteLine($"PCM Header Size   : {pcmHeaderSize:#,##0} bytes. ({pcmHeaderSize / (double)compressedData.Length:0.0%} of output)");
                 Console.WriteLine($"PCM Data Size     : {pcmDataSize:#,##0} bytes. ({pcmDataSize / (double)compressedData.Length:0.0%} of output)");
                 Console.WriteLine($"Total Size        : {compressedData.Length:#,##0} bytes. ({compressedData.Length / (double)inputData.Length:0.0%} of original)");
                 if (compressedData.Length > inputData.Length)

@@ -10,5 +10,7 @@
 			"path": "../../Apps/ZsmCompress"
 		}
 	],
-	"settings": {}
+	"settings": {
+		"debug.console.collapseIdenticalLines": false
+	}
 }

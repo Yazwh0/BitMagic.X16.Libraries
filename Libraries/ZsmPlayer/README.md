@@ -40,11 +40,15 @@ ZsmPlayer.Create()
 
 `.UseRamBank` sets the bank directly within the code, saving a handful of CPU cycles. If this is not set, it will use the current RAM bank when `init_player` is called.
 
-And then to place the generated code use:
+The `Create()...Build()` call can go anywhere in your main file. If you don't call it, the player is built for PSG and YM tracks.
 
-```c#
-ZsmPlayer.Generate();
+The player's code goes after your main file's code, unless you place it yourself, eg to put it in a particular segment:
+
 ```
+place ZsmPlayer.code
+```
+
+`ZsmPlayer.Generate();` still works, and does the same thing.
 
 ## How to Use the Player
 
