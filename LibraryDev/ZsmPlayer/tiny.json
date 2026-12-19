@@ -1,0 +1,27 @@
+{
+  "files": [
+    {
+      "type": "bitmagic",
+      "filename": "src/tiny.bmasm"
+    }
+  ],
+  "outputFolder": "app",
+  "autobootFile": "TINY.PRG",
+  "memoryFillValue": 192,
+  "windowScale": 2,
+  "compileOptions": {
+    "binFolder": "bin",
+    "displaySegments": true,
+    "displayVariables": false,
+    "saveGeneratedBmasm": true,
+    "saveGeneratedTemplate": true,
+    "savePreGeneratedTemplate": true,
+    "rebuild": true
+  },
+  "sdCardFiles": [
+    {
+      "source": "AUDIOPCM.BIN",
+      "destination": "AUDIOPCM.BIN"
+    }
+  ]
+}

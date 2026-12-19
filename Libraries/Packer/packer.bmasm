@@ -1,0 +1,336 @@
+file library
+
+nuget K4os.Compression.LZ4, 1.3.8;
+using K4os.Compression.LZ4;
+using System.IO;
+
+import Lz4="../Lz4/lz4.bmasm";
+import FastDos="../Fastdos/fastdos.bmasm";
+
+
+; the purpose of this library is to load files from a bundled library file.
+; often used with the packer\lz4 and FastDos.
+
+section setup
+
+.scope private Packer
+
+.segment Bss, scope:Packer
+
+.endsegment
+
+.endscope
+
+section code
+
+.scope private Packer
+
+; call decompress on 512byte, or a full block
+; .YYXX number of loops in adjusted terms
+.proc decompress_loop
+
+.padvar byte low_count
+.padvar byte high_count
+
+.entry
+    sty high_count
+    stx low_count
+
+.loop:
+    ldy #$02
+    ldx #$00
+    jsr Lz4:decompress
+
+.callback_code:
+    nop ; turns int oa jsr <callback> when necessary
+    nop
+    nop
+
+    jsr read_next_sector
+
+    dec low_count
+    bne -loop
+    dec high_count
+    bne -loop
+
+    rts
+
+.endproc
+
+.proc read_next_sector
+
+    lda SPI_DATA                    ; CRC bytes
+    lda SPI_DATA
+
+    lda RAM_BANK
+    pha
+    lda #FastDos:temp_bank
+    sta RAM_BANK
+
+    jsr FastDos:read_next_sector
+    jsr FastDos:wait_for_data
+
+    pla
+    sta RAM_BANK
+
+    rts
+
+.endproc
+
+.endscope
+
+members
+
+// generate a inpacker for the bunddle
+public void GenerateUnpack(PackedBundle pack, string prefix = "", int packNumber = 0, string callBack = "")
+{
+.scope private Packer
+; assumes the decompress has been setup, and fastos is at the start of the packed file
+; decompresses everything
+; .YYXX length to decompress
+.proc public unpack@(prefix)
+
+int bytesToRead = 0;    // bytes left to read for this file.
+int totalRead = 0;      // compressed bytes consumed across the whole bundle
+
+var current = PackedFile.DestinationType.NotSet;
+
+if (String.IsNullOrWhiteSpace(callBack))
+{
+    lda #$ea
+    sta Packer:decompress_loop:callback_code
+    sta Packer:decompress_loop:callback_code + 1
+    sta Packer:decompress_loop:callback_code + 2
+}
+else
+{
+    lda #$20
+    sta decompress_loop:callback_code
+    lda #<@(callBack)
+    sta decompress_loop:callback_code + 1
+    lda #>@(callBack)
+    sta decompress_loop:callback_code + 2
+}
+
+foreach(var part in pack.Parts)
+{
+    ldx #<@(part.Data.Length)
+    ldy #>@(part.Data.Length)
+    jsr Lz4:decompress_init
+
+    bytesToRead = part.Data.Length;
+
+    if (part.Destination == PackedFile.DestinationType.Vram)
+    {
+        if (current != PackedFile.DestinationType.Vram)
+            Lz4.ChangeToVram(part.DestinationAddress);
+        else
+            Lz4.ToVram(part.DestinationAddress);
+    }
+
+    if (part.Destination == PackedFile.DestinationType.BankedRam)
+    {
+        if (current != PackedFile.DestinationType.BankedRam)
+            Lz4.ChangeToRam(part.DestinationAddress);
+        else
+            Lz4.ToRam(part.DestinationAddress);
+
+        lda #@(part.Bank)
+        sta RAM_BANK
+    }
+    current = part.Destination;
+
+    // if we're part way through a sector, read up to the sector boundary (or the whole part, if it's smaller)
+    var sectorUsed = totalRead % 512;
+
+    if (sectorUsed != 0)
+    {
+        var thisRead = Math.Min(512 - sectorUsed, bytesToRead);
+
+        ldx #<@(thisRead)
+        ldy #>@(thisRead)
+        jsr Lz4:decompress
+
+        totalRead += thisRead;
+        bytesToRead -= thisRead;
+
+        if (totalRead % 512 == 0)
+        {
+            jsr read_next_sector
+
+            if (!String.IsNullOrWhiteSpace(callBack))
+            {
+                jsr @(callBack)
+            }
+        }
+    }
+
+    // 2. whole sectors, decompress_loop reads the next sector after each one
+    var sectors = bytesToRead / 512;
+
+    if (sectors != 0)
+    {
+        var adjusted = (sectors & 0xff) == 0 ? sectors : sectors + 0x100;
+        ldx #<@(adjusted)
+        ldy #>@(adjusted)
+        jsr decompress_loop
+
+        totalRead += sectors * 512;
+        bytesToRead -= sectors * 512;
+    }
+
+    // 3. remainder, leaves the sector part used for the next part
+    if (bytesToRead > 0)
+    {
+        ldx #<@(bytesToRead)
+        ldy #>@(bytesToRead)
+        jsr Lz4:decompress
+
+        totalRead += bytesToRead;
+    }
+}
+
+    rts
+.endproc
+.endscope
+}
+
+public PackedBundle Creating(string filename)
+{
+    var packer = new PackedBundle(filename);
+    return packer;
+}
+
+public class PackedBundle
+{
+    private List<(string, PackedFile)> files = [];
+    private string Filename = "";
+    public int PackNumber = 0;
+
+    public IEnumerable<PackedFile> Parts => files.Select(i => i.Item2);
+
+    internal PackedBundle(string filename)
+    {
+        Filename = filename;
+    }
+
+    public PackedBundle NextPack()
+    {
+        PackNumber++;
+        return this;
+    }
+
+    public int PackedLength(string filename)
+    {
+        var file = files.FirstOrDefault(f => f.Item1 == filename);
+        if (file == default)
+            throw new Exception($"File {filename} not found in bundle.");
+
+        return file.Item2.Data.Length;
+    }
+
+    public PackedBundle ToBankedRam(string fileName, int bank, int destinationAddress = 0xa000)
+    {
+        var data = File.ReadAllBytes(fileName);
+        ToBankedRam(Path.GetFileName(fileName), data, bank, destinationAddress);
+        return this;
+    }
+
+    public PackedBundle ToBankedRam(string name, IEnumerable<byte> data, int bank, int destinationAddress = 0xa000)
+    {
+        var done = false;
+        var first = true;
+
+        while(!done)
+        {
+            var length = first ? Math.Min(data.Count(), 0xc000 - destinationAddress) : Math.Min(data.Count(), 0x2000);
+            var slice = data.Take(length).ToArray();
+
+            AddPackedPart(name, slice, first ? destinationAddress : 0xa000, bank++, PackedFile.DestinationType.BankedRam);
+
+            destinationAddress += length;
+            data = data.Skip(length);
+            done = data.Count() == 0;
+            first = false;
+        }
+
+        return this;
+    }
+
+    public PackedBundle ToVram(string fileName, int destinationAddress = 0x0000)
+    {
+        var data = File.ReadAllBytes(fileName);
+        ToVram(Path.GetFileName(fileName), data, destinationAddress);
+        return this;
+    }
+
+    public PackedBundle ToVram(string name, byte[] data, int destinationAddress = 0x0000)
+    {
+        AddPackedPart(name, data, destinationAddress, 0, PackedFile.DestinationType.Vram);
+        return this;
+    }
+
+    private PackedBundle AddPackedPart(string name, byte[] data, int destinationAddress, int bank, PackedFile.DestinationType destination)
+    {
+        var compressed = new byte[LZ4Codec.MaximumOutputSize(data.Length)];
+        var length = LZ4Codec.Encode(data, 0, data.Length, compressed, 0, compressed.Length, LZ4Level.L12_MAX);
+        Array.Resize(ref compressed, length);
+
+        var packedFile = new PackedFile
+        {
+            Name = name,
+            Data = compressed,
+            OriginalLength = data.Length,
+            Bank = bank,
+            DestinationAddress = destinationAddress,
+            Destination = destination
+        };
+
+        files.Add((name, packedFile));
+
+        Console.WriteLine($"Packed {name}:{bank} - {data.Length:#,##0} bytes -> {length:#,##0} bytes. {length/(float)data.Length:P1}");
+        return this;
+    }
+
+    public PackedBundle Write()
+    {
+        var file = new FileStream(Filename, FileMode.Create, FileAccess.Write);
+        var writer = new BinaryWriter(file);
+        var total = 0;
+        var packed = 0;
+
+        // write the file entries
+        foreach (var (name, packedFile) in files)
+        {
+            total += packedFile.OriginalLength;
+            packed += packedFile.Data.Length;
+            writer.Write(packedFile.Data);
+        }
+
+        writer.Close();
+        file.Close();
+
+        Console.WriteLine($"Total {total:#,##0} bytes -> {packed:#,##0} bytes. {packed/(float)total:P1}");
+
+        return this;
+    }
+}
+
+public class PackedFile
+{
+    public enum DestinationType
+    {
+        NotSet,
+        Ram,
+        BankedRam,
+        Vram
+    }
+
+    public string Name { get; set; }
+    public int Pack { get; set; }
+    public byte[] Data { get; set; }
+    public int OriginalLength { get;set; }
+    public int Bank { get; set; }
+    public int DestinationAddress { get; set; }
+    public DestinationType Destination { get; set; }
+}

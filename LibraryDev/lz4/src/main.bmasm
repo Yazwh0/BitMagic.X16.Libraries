@@ -3,14 +3,13 @@ using K4os.Compression.LZ4;
 using System.Text;
 
 import BM="bm.bmasm";
-import Init="Initialisation.bmasm";
 import Lz4="..\..\..\Libraries\Lz4\Lz4.bmasm";
 
 var input = Encoding.UTF8.GetBytes("LZ4 TEST START aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb cccccccccccccccccccccccccccccccccccccccc LZ4-LZ4-LZ4-LZ4-LZ4-LZ4-LZ4-LZ4 The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. END-OF-BLOCK-123");
 
 input = input.Concat(input).ToArray();
 
-var compressed =  new byte[LZ4Codec.MaximumOutputSize(input.Length)];
+var compressed = new byte[LZ4Codec.MaximumOutputSize(input.Length)];
 var length = LZ4Codec.Encode(input, 0, input.Length, compressed, 0, compressed.Length, LZ4Level.L12_MAX);
 Array.Resize(ref compressed, length);
 
@@ -39,7 +38,6 @@ BM.X16Header();
 .loop:
 	jmp -loop
 
-Init.Setup();
 place Lz4.code
 .scope Main
 

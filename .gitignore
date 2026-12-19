@@ -8,4 +8,11 @@
 *.zip
 !AUDIO.BIN
 !AUDCOMP.BIN
+!AUDIOPCM.BIN
 
+
+nupkg/
+todo.md
+*.track
+*.beforepcm.bmasm
+bitmagic-debug-session.json

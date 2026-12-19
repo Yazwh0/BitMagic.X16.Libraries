@@ -1,44 +1,46 @@
 # ZSM Tiny and ZSM Tinier
 
-The ZSM Tiny is a ZSM playback routine that is optimized for size and speed. It currently supports PSG, YM, and the extended commands. It does not currently support PCM. Extended command support is there in that they can occur in the ZSM file, but will be ignored.
+ZSM Tiny and ZSM Tinier are ZSM playback routines optimised for size and speed. Both support PSG and YM. Tinier also plays PCM; Tiny does not, but it can skip over the extended commands (which is where ZSM puts PCM) so a track with PCM still plays its PSG and YM parts.
 
 The timing of the playback is up to the caller. It is recommended that `tick` is called once a frame for 60 fps playback.
+
+At the end of a track both players start again from the beginning. The ZSM loop point isn't used yet.
 
 ## Versions
 
 There are two versions of the player, _Tiny_ and _Tinier_:
-- `zsmtiny.bmasm`: The standard import for a standard ZSM file.
-- `zsmtinier.bmasm`: For a custom 'compressed' version of the ZSM format.
+- `zsmtiny.bmasm`: plays a standard ZSM file, as it is.
+- `zsmtinier.bmasm`: plays a custom 'compressed' version of the ZSM format, made by [ZSM Compress](#zsm-compress). This is the one that plays PCM.
 
-The two playback routines are not compatible, but share the same signature when defining their playback code characteristics.
+The two playback routines are not compatible, but they are set up the same way.
 
 ## Examples
 
-In this repository there are two testing files in the  'library development' folder.
+In this repository there are two test programs in the [library development folder](../../LibraryDev/ZsmPlayer), with a project file each:
 
-The `project.json` will need to be altered to run each one. The filename and optionally the autoboot file need to be changed
+- `tiny.json`: builds `src/tiny.bmasm` and boots `TINY.PRG`.
+- `tinier.json`: builds `src/tinier.bmasm` and boots `TINIER.PRG`.
 
-Either `src/tiny.bmasm` and `TINY.PRG` or `src/tinier.bmasm` and `TINIER.PRG`.
+Both are in the folder's `launch.json`, so either can be picked from VS Code's Run and Debug list.
 
-## How to Generate the Player
+## Building the Player
 
-By using C# commands, you can build a custom ZSM Player for the tracks that we want to play back.
-
-The playback generated needs to know if the tracks use PSG, YM, and Extended Commands. If a track has any of these features but the code isn't enabled, then the playback will crash. We do this to minimize the size of the playback code. Why test and handle for YM playback if the track is only PSG?!
-
-The following code shows the possible options to build the code with. It is possible to omit any of the calls to produce code that is tailored to your requirements.
+The player is built for the tracks you want to play. It needs to know if the tracks use PSG, YM, extended commands or PCM. If a track has any of these features but the code isn't enabled, then the playback will crash. We do this to minimise the size of the playback code. Why test and handle for YM playback if the track is only PSG?!
 
 ```c#
-ZsmPlayer.Create()
-         .WithPsg()                // to enable PSG code
-         .WithYm()                 // to enable YM code
-         .WithExtCommands()        // to enable code for the extended commands
-         .UseZp()                  // to use 4 bytes in the ZP making the main code smaller and faster
-         .UseRamBank(zsmRamBank)   // set the RAM Bank that the ZSM track will be loaded into
-         .Build();                 // build the code
+import ZsmPlayer="Libraries/ZsmPlayer/zsmtiny.bmasm";      // or zsmtinier.bmasm
+
+ZsmPlayer.Create().WithPsg().WithYm().UseZp().UseRamBank(2).Build();
 ```
 
-`.UseRamBank` sets the bank directly within the code, saving a handful of CPU cycles. If this is not set, it will use the current RAM bank when `init_player` is called.
+| Option | Player | Description |
+| ------ | ------ | ----------- |
+| `WithPsg()` | Both | Play PSG writes. |
+| `WithYm()` | Both | Play YM writes. |
+| `WithExtCommands()` | Tiny | Skip over the extended commands, including PCM. |
+| `WithPcm()` | Tinier | Play PCM. Needs `UseZp()`. |
+| `UseZp()` | Both | Keep the player's pointers in the ZP, making the code smaller and faster. 2 bytes for Tiny, 4 for Tinier and 8 for Tinier with PCM. |
+| `UseRamBank(bank)` | Both | The RAM bank the track is loaded into, built into the code to save a few cycles. Without it, the RAM bank when `init_player` is called is used. |
 
 The `Create()...Build()` call can go anywhere in your main file. If you don't call it, the player is built for PSG and YM tracks.
 
@@ -50,40 +52,86 @@ place ZsmPlayer.code
 
 `ZsmPlayer.Generate();` still works, and does the same thing.
 
-## How to Use the Player
+## Reference
 
-The code will be in the *ZsmPlayer* scope.
+The code is in the *ZsmPlayer* scope.
 
-**ZsmPlayer:init_player**
+### ZsmPlayer:init_player
 
-This must be called to initialise the player. If `UseRamBank` isn't set, the current RAM bank will be used for the ZSM File.
+Sets the player to the start of the track. Call it once the track is loaded, before the first `tick`, and again to restart the track.
 
-**ZsmPlayer:tick**
+```asm
+    lda #2              ; the track's RAM bank, if UseRamBank wasn't set
+    sta RAM_BANK
+    jsr ZsmPlayer:init_player
+```
 
-Reads one line from the ZSM file and plays it. Ideally called once a frame.
+| | |
+| - | - |
+| **Input** | `RAM_BANK`: the bank the track starts in, if `UseRamBank` wasn't set. |
+| **Output** | None. |
+| **Changes** | `.A`. |
 
-An example of how to use the player is within the [example workspace](../../LibraryDev/ZsmPlayer).
+The track must start at `$a000` in its bank: a ZSM file for Tiny, or the output of [ZSM Compress](#zsm-compress) for Tinier.
+
+### ZsmPlayer:tick
+
+Plays the next line of the track. Call it once a frame, eg after waiting for VSYNC, for 60 fps playback.
+
+```asm
+.loop:
+    wai                 ; wait for the VSYNC interrupt
+    jsr ZsmPlayer:tick
+    bra loop
+```
+
+| | |
+| - | - |
+| **Input** | None. |
+| **Output** | None. |
+| **Changes** | `.A`, `.X`, `.Y`, `RAM_BANK`.<br>With PCM: VERA's `AUDIO_CTRL`, `AUDIO_RATE` and the PCM FIFO. |
+
+PSG writes go through VERA's data port 0. `ADDR0` is saved and put back, but `ADDRSEL` must be 0 when it's called.
+
+YM writes wait for the YM to be ready, so a tick with a lot of YM writes takes longer.
+
+With PCM, `tick` also feeds VERA's PCM FIFO, so it needs to be called every frame for the sound not to break up.
+
+At the end of the track it starts again from the beginning.
 
 ## ZSM Compress
 
-The second playback routine `zsmcompplayer.bmasm` uses a special form of ZSM files. It's a 'compressed' format where each line within the playback is de-duplicated, and then a list of lines for the order of playback.
+Tinier uses a special form of ZSM file. It's a 'compressed' format where each line within the playback is de-duplicated, followed by a list of lines in the order they're played.
 
 ### Compression
 
-There are two ways to compress the file, either directly in your `bmasm` file as follows:
+There are two ways to compress the file. Either directly in your `bmasm` file:
 
 ```c#
-var zsmCompFile = ZsmCompressor.Compress(File.ReadAllBytes(@"../AUDIO.BIN"), zsmRamBank, 0xa000, out var dictionarySize, out var dataSize);
+var zsmCompFile = ZsmCompressor.Compress(File.ReadAllBytes(@"../AUDIO.ZSM"), zsmRamBank, 0xa000,
+    out var dictionarySize, out var dataSize, out var pcmSize, out var instrumentCode);
 File.WriteAllBytes(@"../AUDCOMP.BIN", zsmCompFile);
 ```
 
-Or via the command line application in the [Apps\ZsmCompress](../../Apps/ZsmCompress) folder.
+Or via the command line application in the [Apps/ZsmCompress](../../Apps/ZsmCompress) folder.
 
-The file generated is not a general-purpose file as the address of each line is stored within. This is to improve performance, as the location of where the player needs to look is built into the data stream. It is vital that the address and bank passed into the compressor is the same as the ZsmPlayer that is built.
+For a track with PCM, `instrumentCode` holds the code that plays each instrument. It has to be placed in the *ZsmPlayer* scope, after the player:
+
+```
+place ZsmTinier.code
+
+.scope ZsmPlayer
+@(instrumentCode)
+.endscope
+```
+
+The command line application doesn't produce this code, so PCM tracks need to be compressed in the `bmasm` file.
+
+The file generated is not a general-purpose file, as the address of each line is stored within. This is to improve performance, as the location of where the player needs to look is built into the data stream. It is vital that the address and bank passed into the compressor are the same as the ZsmPlayer that is built.
 
 ## Code
 
-In its smallest form, that only handles PSG and utilises ZP, the compressed playback code is 163 bytes. The standard player is only 127 bytes.
+In its smallest form, that only handles PSG and uses the ZP, the compressed playback code is 163 bytes. The standard player is only 126 bytes.
 
 ### Size vs Options
 
@@ -94,16 +142,16 @@ Player and the player size change in bytes per option. The base size is just wit
 | Tinier | 198 bytes | -18 | -17 | +30 | +34 | 163 bytes | 262 bytes |
 | Tiny | 143 bytes | 0 | -17 | +30 | +34 | 126 bytes | 241 bytes |
 
-The way the code is built is to optimize for the smallest code size by ensuring we do not include features that are not needed. This is why the library is only available as code, not as an object file or other means of sharing the binary.
+The way the code is built is to optimise for the smallest code size by ensuring we do not include features that are not needed. This is why the library is only available as code, not as an object file or other means of sharing the binary.
 
 ### Example
 
-The code generated for a player that supports PSG only, Ram Bank 2 and makes use of 4 bytes in the ZP to minimise size is as below.
+The code generated for a player that supports PSG only, RAM bank 2 and makes use of 4 bytes in the ZP to minimise size is as below.
 
-The generated code can always be viewed via setting `saveGeneratedBmasm` to true in the `project.json`.
+The generated code can always be viewed by setting `saveGeneratedBmasm` to true in the project file.
 
 ``` asm
-.segment ZP scope:ZsmPlayer
+.segment ZP, scope:ZsmPlayer
 .padvar ushort data_pointer
 .padvar ushort line_pointer
 .endsegment
@@ -220,4 +268,4 @@ The generated code can always be viewed via setting `saveGeneratedBmasm` to true
 
 ## License
 
-The playback code is licensed under the MIT License. See the license file for more info.
+The playback code is licensed under the MIT License. See the [LICENSE](../../LICENSE) file for more info.

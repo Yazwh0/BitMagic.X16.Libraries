@@ -1,5 +1,4 @@
 import BM="bm.bmasm";
-import Init="Initialisation.bmasm";
 import ZsmTinier="../../../Libraries/ZsmPlayer/zsmtinier.bmasm";
 
 using ZsmCompress;
@@ -88,7 +87,6 @@ BM.X16Header();
 .endproc
 
 ; ----- Place library code here
-Init.Setup();
 BM.Bytes("     ZSM PLAYER >>>>>");
 place ZsmTinier.code
 BM.Bytes("<<<<<<<<");

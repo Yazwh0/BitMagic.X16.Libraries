@@ -1,104 +1,40 @@
+file library
+
 import BM="BM.bmasm";
-import Init="Initialisation.bmasm";
 
-public static void Setup()
-{
-
-}
-
-private static Action? Proc = null;
-
-public static ZsmPlayer Create()
-{
-    return new ZsmPlayer();
-}
-
-public class ZsmPlayer
-{
-    private bool UsesYm = false;
-    private bool UsesPsg = false;
-    private bool UsesExtCommands = false;
-    private bool UsingZp = false;
-    private bool UsesPcm = false;
-    private string PcmInstrumentLabel = "";
-    private int RamBank = -1;
-
-    private bool HasOverrides = false;
-
-    public ZsmPlayer WithYm()
-    {
-        UsesYm = true;
-        HasOverrides = true;
-        return this;
-    }
-
-    public ZsmPlayer WithPsg()
-    {
-        UsesPsg = true;
-        HasOverrides = true;
-        return this;
-    }
-
-    public ZsmPlayer WithExtCommands()
-    {
-        UsesExtCommands = true;
-        HasOverrides = true;
-        return this;
-    }
-
-    // the label is where we should put the 16*instruments, ideally aligned and can't cross banks
-    public ZsmPlayer WithPcm(string instrumentLabel)
-    {
-        UsesPcm = true;
-        UsingZp = true; // we need to use the ZP so we can use `lda (sample_pointer), y`.
-        UsesExtCommands = true;
-        HasOverrides = true;
-        PcmInstrumentLabel = instrumentLabel;
-        return this;
-    }
-
-    public ZsmPlayer UseZp()
-    {
-        UsingZp = true;
-        HasOverrides = true;
-        return this;
-    }
-
-    public ZsmPlayer UseRamBank(int bank)
-    {
-        RamBank = bank;
-        HasOverrides = true;
-        return this;
-    }
-
-    public void Build()
-    {
-        Proc = () =>
-        {
-
-        if (!HasOverrides)
-        {
-            UsesYm = true;
-            UsesPsg = true;
-            UsesExtCommands = true;
-            UsingZp = false;
-        }
-
-if (UsingZp)
+section setup
+if (Settings.UsingZp)
 {
 .segment ZP scope:ZsmPlayer
     .padvar ushort data_pointer
-if (UsesPcm)
+if (Settings.UsesPcm)
 {
     .padvar ushort sample_pointer
 }
 .endsegment
-if (UsesPcm)
+if (Settings.UsesPcm)
 {
 .segment ZPTemp scope:ZsmPlayer
     .padvar ushort temp_instrument_pointer
 .endsegment
 }
+}
+
+section code
+var UsesYm = Settings.UsesYm;
+var UsesPsg = Settings.UsesPsg;
+var UsesExtCommands = Settings.UsesExtCommands;
+var UsingZp = Settings.UsingZp;
+var UsesPcm = Settings.UsesPcm;
+var PcmInstrumentLabel = Settings.PcmInstrumentLabel;
+var RamBank = Settings.RamBank;
+
+if (!Settings.HasOverrides)
+{
+    UsesYm = true;
+    UsesPsg = true;
+    UsesExtCommands = true;
+    UsingZp = false;
 }
 
 .scope ZsmPlayer
@@ -743,22 +679,82 @@ for(var i = 0 ; i <= 128; i++)
 BM.Bytes(playbackTicks);
 
 .endscope
-        };
+
+members
+// what the app chose with Create()...Build(), or the defaults
+private static ZsmPlayer Settings = new();
+
+public static ZsmPlayer Create()
+{
+    return new ZsmPlayer();
+}
+
+public class ZsmPlayer
+{
+    internal bool UsesYm = false;
+    internal bool UsesPsg = false;
+    internal bool UsesExtCommands = false;
+    internal bool UsingZp = false;
+    internal bool UsesPcm = false;
+    internal string PcmInstrumentLabel = "";
+    internal int RamBank = -1;
+
+    internal bool HasOverrides = false;
+
+    public ZsmPlayer WithYm()
+    {
+        UsesYm = true;
+        HasOverrides = true;
+        return this;
+    }
+
+    public ZsmPlayer WithPsg()
+    {
+        UsesPsg = true;
+        HasOverrides = true;
+        return this;
+    }
+
+    public ZsmPlayer WithExtCommands()
+    {
+        UsesExtCommands = true;
+        HasOverrides = true;
+        return this;
+    }
+
+    // the label is where we should put the 16*instruments, ideally aligned and can't cross banks
+    public ZsmPlayer WithPcm(string instrumentLabel)
+    {
+        UsesPcm = true;
+        UsingZp = true; // we need to use the ZP so we can use `lda (sample_pointer), y`.
+        UsesExtCommands = true;
+        HasOverrides = true;
+        PcmInstrumentLabel = instrumentLabel;
+        return this;
+    }
+
+    public ZsmPlayer UseZp()
+    {
+        UsingZp = true;
+        HasOverrides = true;
+        return this;
+    }
+
+    public ZsmPlayer UseRamBank(int bank)
+    {
+        RamBank = bank;
+        HasOverrides = true;
+        return this;
+    }
+
+    public void Build()
+    {
+        Settings = this;
     }
 }
 
-public override void Initialise()
-{
-    Setup();
-}
-
+// places the code here, the same as 'place <alias>.code'
 public void Generate()
 {
-    if (Proc == null)
-    {
-        var p = Create();
-        p.Build();
-    }
-
-    Proc();
+    Section.Get("code").Place(null, -1, Owner);
 }

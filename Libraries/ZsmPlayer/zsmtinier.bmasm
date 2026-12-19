@@ -1,7 +1,20 @@
 file library
 
 import BM="BM.bmasm";
-import Init="Initialisation.bmasm";
+
+section setup
+if (Settings.UsingZp)
+{
+.segment ZP, scope:ZsmPlayer
+    .padvar ushort data_pointer
+    .padvar ushort line_pointer
+
+    .padvar ushort pcm_block_counter
+    ;.padvar byte pcm_counter
+    .padvar ushort pcm_sample_pointer
+    ;.padvar byte pcm_sample_bank
+.endsegment
+}
 
 section code
 var UsesYm = Settings.UsesYm;
@@ -16,19 +29,6 @@ if (!Settings.HasOverrides)
     UsesPsg = true;
     UsesPcm = false;
     UsingZp = false;
-}
-
-if (UsingZp)
-{
-.segment ZP scope:ZsmPlayer
-    .padvar ushort data_pointer
-    .padvar ushort line_pointer
-
-    .padvar ushort pcm_block_counter
-    ;.padvar byte pcm_counter
-    .padvar ushort pcm_sample_pointer
-    ;.padvar byte pcm_sample_bank
-.endsegment
 }
 
 .scope ZsmPlayer
@@ -97,7 +97,14 @@ else
     beq tick_setup
 
     dec countdown
+if (UsesPcm)
+{
+    jmp step_done       ; keep the PCM fifo fed on delay frames
+}
+else
+{
     rts
+}
 
 .tick_setup:
     lda line_bank: #$ab
@@ -306,6 +313,8 @@ for (var i = 0; i < 16; i++)
     bne pcm_bank_end
 
     inc pcm_sample_bank
+    lda pcm_sample_bank ; switch now, the rest of this frame's blocks are in the next bank
+    sta RAM_BANK
     lda #$a0
 .pcm_bank_end:
     sta pcm_sample_pointer + 1

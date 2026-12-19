@@ -1,0 +1,22 @@
+{
+  "files": [
+    {
+      "type": "bitmagic",
+      "filename": "src/main.bmasm"
+    }
+  ],
+  "outputFolder": "app",
+  "autobootFile": "MAIN.PRG",
+  "memoryFillValue": 192,
+  "windowScale": 2,
+  "compileOptions": {
+    "binFolder": "bin",
+    "displaySegments": true,
+    "saveGeneratedBmasm": true
+  },
+  "sdCardFiles": [
+    {
+      "source": "app/DATA.BIN"
+    }
+  ]
+}

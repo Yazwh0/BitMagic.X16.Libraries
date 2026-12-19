@@ -1,11 +1,10 @@
 file library
 
 import BM="BM.bmasm";
-import Init="Initialisation.bmasm";
 
 section setup
 
-.segment ZP, $02, scope:FastDos
+.segment ZP, scope:FastDos
 
     .padvar ushort temp_pointer       ; needs to be ZP
     .padvar string ptr filename_pointer

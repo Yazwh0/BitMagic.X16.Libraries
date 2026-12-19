@@ -1,0 +1,60 @@
+import BM="bm.bmasm";
+import Packer="../../../Libraries/Packer/packer.bmasm";
+import FastDos="../../../Libraries/Fastdos/fastdos.bmasm";
+import Lz4="../../../Libraries/Lz4/lz4.bmasm";
+
+using System.IO;
+
+var dosRamBank = 1;
+var musicRamBank = 2;
+.const dosRamBank @(dosRamBank)
+
+Lz4.Create().FromSpi().ToVram().ToRam().WithReadLengthXY().Build();
+FastDos.Create().WithRamBank(dosRamBank).Build();
+
+; test pattern for VRAM, compressible but not trivially so
+var vramData = new byte[20000];
+for (var i = 0; i < vramData.Length; i++)
+	vramData[i] = (byte)((i * 7) ^ (i >> 5));
+
+File.WriteAllBytes(@"..\app\VRAMTEST.BIN", vramData);
+
+var packed = Packer.Creating(@"..\app\DATA.BIN").
+	ToVram("vramtest", vramData, 0x1000).
+	ToBankedRam(@"..\..\ZsmPlayer\AUDIO.BIN", musicRamBank, 0xa000).
+	Write();
+
+!segment ZP, $02
+!segment Bss, $400
+.segment Main
+
+BM.X16Header();
+	sei
+	cld
+
+	lda #dosRamBank
+	sta RAM_BANK
+	jsr FastDos:initialise
+
+	ldx #<filename
+	ldy #>filename
+	jsr FastDos:open_file				; open DATA.BIN
+	bcc +
+
+	.exception
+	brk
+
+.:	jsr FastDos:wait_for_data
+
+	jsr Packer:unpack
+
+	; done: VRAM $01000 should hold VRAMTEST.BIN and banks 2+ AUDIO.BIN
+	stp
+.loop:
+	jmp -loop
+
+.filename:
+	BM.Bytes(BM.StringToPetscii("DATA    BIN"));
+
+; the unpacker is a proc of its own, ending in rts
+Packer.GenerateUnpack(packed);

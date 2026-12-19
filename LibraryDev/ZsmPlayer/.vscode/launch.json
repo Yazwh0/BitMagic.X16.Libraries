@@ -4,8 +4,17 @@
     {
       "type": "bmasm",
       "request": "launch",
-      "name": "Debug Application",
-      "program": "${workspaceFolder}/project.json",
+      "name": "Tinier (PCM)",
+      "program": "${workspaceFolder}/tinier.json",
+      "stopOnEntry": false,
+      "debugArgs": [],
+      "cwd": "${workspaceRoot}"
+    },
+    {
+      "type": "bmasm",
+      "request": "launch",
+      "name": "Tiny",
+      "program": "${workspaceFolder}/tiny.json",
       "stopOnEntry": false,
       "debugArgs": [],
       "cwd": "${workspaceRoot}"

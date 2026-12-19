@@ -1,7 +1,14 @@
 file library
 
 import BM="BM.bmasm";
-import Init="Initialisation.bmasm";
+
+section setup
+if (Settings.UsingZp)
+{
+.segment ZP, scope:ZsmPlayer
+    .padvar ushort data_pointer
+.endsegment
+}
 
 section code
 var UsesYm = Settings.UsesYm;
@@ -16,13 +23,6 @@ if (!Settings.HasOverrides)
     UsesPsg = true;
     UsesExtCommands = true;
     UsingZp = false;
-}
-
-if (UsingZp)
-{
-.segment ZP scope:ZsmPlayer
-    .padvar ushort data_pointer
-.endsegment
 }
 
 .scope ZsmPlayer
@@ -125,9 +125,12 @@ if (UsesPsg && (UsesExtCommands || UsesYm))
 {
     txa
 }
+if (UsesYm)
+{
+    and #0b0011_1111    ; YM write count
+}
 if (UsesExtCommands && UsesYm)
 {
-    and #0b0011_1111
     beq ext_command
 }
 
@@ -229,6 +232,13 @@ if (UsingZp)
     sta data_pointer
     lda #>$a00f
     sta data_pointer + 1
+}
+else
+{
+    lda #<$a00f
+    sta get_byte:data_pointer
+    lda #>$a00f
+    sta get_byte:data_pointer + 1
 }
 
     rts

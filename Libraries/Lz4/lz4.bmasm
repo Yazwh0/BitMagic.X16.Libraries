@@ -1,13 +1,13 @@
 file library
 
 import BM="BM.bmasm";
-import Init="Initialisation.bmasm";
 
 section setup
 .segment ZP, scope:Lz4
     .padvar ushort copy_length				; 16 bit counter for a copy block count
     .padvar ushort batch_byte_count			; 16 bit counter for this batch
     .padvar ushort block_length				; 16 bit counter for a litteral write block count
+.endsegment
 
 .segment Bss, scope:Lz4
     .padvar byte decompress_state
@@ -15,7 +15,8 @@ section setup
 	.padvar ushort requested_byte_count 	; how many bytes were requested to be read
     .padvar ushort source_length			; 16 bit counter for total source length
 	.padvar ushort this_length				; how many bytes are to be read this time -- min of the legnth or the count from the source
-	.padvar byte all_done					; used to incidate that this iteration is the last.endsegment
+	.padvar byte all_done					; used to incidate that this iteration is the last
+.endsegment
 
 section code
 .scope Lz4
@@ -55,7 +56,6 @@ if (Settings == null)
 ; compress data from the input.
 ; $YYXX max input bytes to read
 .proc decompress
-
 	if (Settings.ReadLength != null)
 	{
 		bcs +skip_initialise_byte_count
@@ -71,7 +71,8 @@ if (Settings == null)
 	}
 	else if (Settings.ReadLengthXY)
 	{
-		; this doesn't quite work, it needs to be adjusted as above.
+		; the caller works out the count, so the carry isn't used to carry on a part used batch as above.
+		; eg Packer passes the rest of the sector when a part finishes part way through one.
 		stx batch_byte_count
 		sty batch_byte_count + 1
 		stx requested_byte_count
@@ -456,6 +457,10 @@ if (Settings.WriteToVram) {
 	;
 	;	Do the first <@(unrolledLength) bytes first, then can process in @(unrolledLength) steps.
 	;
+		lda copy_length			; if the low byte is 0, the high byte wasn't adjusted, so adjust it here
+		bne +
+		inc copy_length + 1
+	.:
 		lda copy_length
 		tax
 		; mask off the lower bits, an move high bits to lower bits so we can just do a dec
@@ -487,7 +492,7 @@ if (Settings.WriteToVram) {
 		bne +
 		dec copy_length + 1
 		beq done
-		lda #@(unrolledLength - 1)
+		lda #@(256 / unrolledLength)	; each high byte unit is 256 bytes
 		sta copy_length
 	.:	jmp -unrolled_start
 
@@ -520,6 +525,7 @@ public static Lz4Decompressor Create()
 
 public static void ChangeToRam<T>(T destination)
 {
+	.scope Lz4
 	lda #$20 ; JSR
 	sta Lz4:write_litteral:dest_call
 	lda #<Lz4:writebyte_ram
@@ -531,20 +537,24 @@ public static void ChangeToRam<T>(T destination)
 	sta Lz4:decompress:write_proc
 	lda #>Lz4:write_copy_ram
 	sta Lz4:decompress:write_proc + 1
+	.endscope
 
 	ToRam(destination);
 }
 
 public static void ToRam<T>(T destination)
 {
+	.scope Lz4
 	lda #<@(destination)
 	sta Lz4:writebyte_ram:write_pos
 	lda #>@(destination)
 	sta Lz4:writebyte_ram:write_pos + 1
+	.endscope
 }
 
 public static void ChangeToVram<T>(T destination)
 {
+	.scope Lz4
 	lda #$8d ; STA
 	sta Lz4:write_litteral:dest_call
 	lda #<DATA0
@@ -556,18 +566,21 @@ public static void ChangeToVram<T>(T destination)
 	sta Lz4:decompress:write_proc
 	lda #>Lz4:write_copy_vram
 	sta Lz4:decompress:write_proc + 1
+	.endscope
 
 	ToVram(destination);
 }
 
 public static void ToVram<T>(T destination)
 {
+	.scope Lz4
 	lda #<@(destination)
 	sta ADDRx_L
 	lda #>@(destination)
 	sta ADDRx_M
 	lda #^@(destination) | $10
 	sta ADDRx_H
+	.endscope
 }
 
 // the settings only: the code section reads them when it's written

@@ -346,7 +346,7 @@ internal sealed record PcmContainer(
     List<PcmInstrument> Instruments
 )
 {
-    public Dictionary<int, PcmVariableRate>? PcmVariableRates { get; set; } = null;
+    public Dictionary<int, PcmVariableRate> PcmVariableRates { get; set; } = new();
 };
 
 /// <summary>
@@ -555,7 +555,9 @@ internal sealed class ZsmParser
                 continue;
             }
 
-            playbackTicks.Add((int)(((25000000.0 / 512.0) * (i / 128.0)) / 60 / 16) - 0);
+            // 16 byte blocks per frame, at VERA's frame rate of 25MHz / (800 * 525) = 59.52Hz.
+            // Rounded up, as running slightly over is absorbed by the fifo, but running under leaves gaps.
+            playbackTicks.Add((int)Math.Ceiling(((25000000.0 / 512.0) * (i / 128.0)) / (25000000.0 / (800 * 525)) / 16));
         }
 
         // Read music bytes into memory (up to and including 0x80). Use pcm offset when available to read in one operation.
@@ -569,7 +571,8 @@ internal sealed class ZsmParser
         pcmContainer = UpdateInstrumentMultiRate(pcmContainer, pcmInstrumentEvents);
 
         // Build pcmVariableRate table now that IsMultiRate is known
-        pcmContainer.PcmVariableRates = BuildPcmVariableRateTable(pcmContainer, pcmInstrumentEvents, playbackTicks);
+        if (pcmContainer is not null)
+            pcmContainer.PcmVariableRates = BuildPcmVariableRateTable(pcmContainer, pcmInstrumentEvents, playbackTicks);
 
         // Second pass: construct blocks using populated pcmVariableRate
         var parsedBlocks = BuildBlocksFromMusicBytes(musicBytes, musicStartAbs, pcmContainer, playbackTicks);
@@ -614,8 +617,6 @@ internal sealed class ZsmParser
         int rate = -1;
         int audio_ctrl = -1;
         int current_instrument = -1;
-        var hasInstrument = false;
-        var hasPcm = false;
 
         int iPtr = 0;
         while (iPtr < musicBytes.Count)
@@ -704,8 +705,6 @@ internal sealed class ZsmParser
             }
             else if (opcode >= 0x81 && opcode <= 0xFF)
             {
-                hasPcm = false;
-                hasInstrument = false;
                 // Delay command; single byte
                 continue;
             }
@@ -815,7 +814,6 @@ internal sealed class ZsmParser
         int current_instrument = -1;
         int rateIndex = -1;
         var instrumentPlayEvent = false;
-        var hasPcm = false;
         //Console.WriteLine();
 
         while (ptr < musicBytes.Count)
@@ -869,7 +867,6 @@ internal sealed class ZsmParser
                 {
                     if (n > 0)
                     {
-                        hasPcm = true;
                         if (ptr + n > musicBytes.Count) break;
                         var extCommand = musicBytes.Skip(ptr).Take(n).ToArray();
                         //Console.WriteLine($"<<< : {string.Join(" ", extCommand.Select(i => $"${i:X2}"))}");
@@ -912,7 +909,7 @@ internal sealed class ZsmParser
                                 var toAddRate = new PcmVariableRate((byte)rate, (byte)frameCount);
 
                                 // Find index in pcmVariableRate that matches
-                                var found = pcmContainer.PcmVariableRates.FirstOrDefault(kv => kv.Value.Rate == toAddRate.Rate && kv.Value.FrameCount == toAddRate.FrameCount);
+                                var found = pcmContainer!.PcmVariableRates.FirstOrDefault(kv => kv.Value.Rate == toAddRate.Rate && kv.Value.FrameCount == toAddRate.FrameCount);
                                 if (!found.Equals(default(KeyValuePair<int, PcmVariableRate>)))
                                     rateIndex = found.Key;
                             }
@@ -920,7 +917,7 @@ internal sealed class ZsmParser
                         else
                         {
                             // actInstrument == null: if this is non-instrument event, we still may have built a pcmVariableRate entry earlier
-                            if (!instrumentPlayEvent)
+                            if (!instrumentPlayEvent && pcmContainer is not null)
                             {
                                 var toAddRate = new PcmVariableRate((byte)rate, (byte)(playbackTicks[Math.Min(rate, playbackTicks.Count - 1)]));
                                 var found = pcmContainer.PcmVariableRates.FirstOrDefault(kv => kv.Value.Rate == toAddRate.Rate && kv.Value.FrameCount == toAddRate.FrameCount);
@@ -1040,7 +1037,6 @@ internal sealed class ZsmParser
                 }
 
                 instrumentPlayEvent = false;
-                hasPcm = false;
                 rateIndex = -1;
 
                 continue;
