@@ -79,7 +79,7 @@ section code
 var RamBank = Settings.RamBank;
 
 .scope FastDos
-    .constvar byte temp_bank @(RamBank)
+    .const temp_bank @(RamBank)          ; the RAM bank FastDos borrows, a number
 
 .proc initialise
     jsr FastDos:get_current_directory
