@@ -1,0 +1,14 @@
+{
+  "files": [
+    {
+      "type": "bitmagic",
+      "filename": "src/main.bmasm"
+    }
+  ],
+  "outputFolder": "app",
+  "compileOptions": {
+    "binFolder": "bin",
+    "saveGeneratedBmasm": true,
+    "rebuild": false
+  }
+}
