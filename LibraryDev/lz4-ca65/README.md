@@ -28,8 +28,17 @@ ca65 -g -o ca65/lz4.o ca65/lz4.s
 [ca65/test/test.s](ca65/test/test.s) decompresses [testdata.inc](ca65/test/testdata.inc) with the library to `$6000`, compares it with the original, and prints `LZ4 PASS` or `LZ4 FAIL`. It links with cc65's stock config, which puts the library at different addresses from the harness:
 
 ```sh
-cd ca65/test
-cl65 -t cx16 -C cx16-asm.cfg -u __EXEHDR__ -g -Wl --dbgfile,LZ4TEST.dbg -o LZ4TEST.PRG test.s ../lz4.o
+cd ca65
+ca65 -g -o lz4.o lz4.s
+cl65 -t cx16 -C cx16-asm.cfg -u __EXEHDR__ -g -Wl --dbgfile,LZ4TEST.dbg -o LZ4TEST.PRG test/test.s lz4.o
 ```
 
 `testdata.inc` is made by [lz4data](ca65/test/lz4data/Program.cs), which compresses the same text as `LibraryDev/lz4` with K4os.Compression.LZ4: `dotnet run -- ../testdata.inc` in that folder.
+
+Build from the `ca65` folder: the export's line info refers to the library's `.bmasm` files relative to there, and the debug file's paths are all relative to where `ld65` ran.
+
+## Debugging
+
+[ca65/project.json](ca65/project.json) debugs the test program in BitMagic. Open the `ca65` folder in VSCode, put a breakpoint on `jsr lz4_init` in `test/test.s`, and press `F5`. Stepping in goes into the harness's `src/main.bmasm`, then the library's own `Libraries/Lz4/lz4.bmasm`.
+
+See [Using an Exported Library](https://bitmagic.org/ca65/using-an-export) for all of it, step by step.
