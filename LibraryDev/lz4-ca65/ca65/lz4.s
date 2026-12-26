@@ -1,6 +1,6 @@
 ; Made by BitMagic.Ca65Export from main.generated.bmasm. Rebuild rather than edit.
 .setcpu "65C02"
-.dbg file, "../src/main.bmasm", 951, 1798285942
+.dbg file, "../src/main.bmasm", 988, 1798289424
 .dbg file, "../../../Libraries/Lz4/lz4.bmasm", 12553, 1797679339
 
 .export lz4_init

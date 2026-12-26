@@ -1,0 +1,15 @@
+{
+    "autobootRun": true,
+    "autobootFile": "LZ4TEST.PRG",
+    "files": [
+        {
+            "type": "cc65",
+            "debugFile": "LZ4TEST.dbg",
+            "objectFiles": [ "lz4.o" ],
+            "outputs": [
+                { "filename": "LZ4TEST.PRG", "hasHeader": true }
+            ],
+            "basePath": "."
+        }
+    ]
+}
