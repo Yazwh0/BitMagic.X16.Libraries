@@ -1,0 +1,7 @@
+app/
+*.o
+*.PRG
+*.prg
+*.dbg
+*.lbl
+same-addresses.bin
