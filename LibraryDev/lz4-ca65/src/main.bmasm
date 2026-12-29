@@ -1,5 +1,5 @@
 ; Builds the Lz4 library on its own, with a small API a ca65 program can call, for exporting to ca65.
-import Lz4="..\..\..\Libraries\Lz4\Lz4.bmasm";
+import Lz4="../../../Libraries/Lz4/lz4.bmasm";
 
 ; the source address is set at run time by lz4_init, so FromRam only needs a label to start with
 Lz4.Create().FromRam("Main:lz4_init").ToRam().WithReadLength(512).Build();
