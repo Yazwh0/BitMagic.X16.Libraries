@@ -195,6 +195,10 @@ if (UsesPcm && UsesYm)
 if (UsesYm)
 {
 ; use the masked value in .A for the loop via .Y
+if (!UsesPcm)
+{
+    and #0b0011_1111    ; with PCM its check has already done this
+}
 .ym:
     tay
 
@@ -315,6 +319,7 @@ for (var i = 0; i < 16; i++)
     inc pcm_sample_bank
     lda pcm_sample_bank ; switch now, the rest of this frame's blocks are in the next bank
     sta RAM_BANK
+    clc                 ; the cmp set it, and the next block's adc needs it clear
     lda #$a0
 .pcm_bank_end:
     sta pcm_sample_pointer + 1
