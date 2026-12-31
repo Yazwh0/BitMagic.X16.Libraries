@@ -74,7 +74,8 @@ public static class ZsmCompressor
         rawAddress -= 0xa000;
         rawAddress += length;
 
-        while (rawAddress > 0x2000)
+        // the first byte after a bank is $a000 in the next one, not $c000
+        while (rawAddress >= 0x2000)
         {
             rawAddress -= 0x2000;
             bank++;
@@ -329,6 +330,7 @@ internal sealed record PcmInstrument(
     {(SetOrStz((byte)(LoopAddress & 0xf0), "pcm_sample_pointer"))}
     {(SetOrStz((byte)((LoopAddress >> 8) & 0xff), "pcm_sample_pointer + 1"))}
     {(SetOrStz((byte)((LoopAddress >> 16) & 0xff), "tick:pcm_sample_bank"))}
+    {(SetOrStz((byte)((LoopAddress >> 16) & 0xff), "RAM_BANK"))} ; for the rest of this frame's blocks
 
     tax
 
@@ -598,13 +600,32 @@ internal sealed class ZsmParser
             // fall-through to scanning if pcmHeaderAbs <= absOffset or too large
         }
 
-        // Fallback: read byte-by-byte until 0x80 found (works for non-seekable streams)
+        // Fallback: read a command at a time until the 0x80 that ends it (works for non-seekable streams).
+        // The data has to be skipped over, as 0x80 is a normal value for a register.
         var musicBytes = new List<byte>();
         while (true)
         {
             int v = ReadByteOrThrow(stream, ref absOffset);
             musicBytes.Add((byte)v);
             if (v == 0x80) break;
+
+            int dataLength;
+            if (v < 0x40)
+                dataLength = 1; // PSG write
+            else if (v == 0x40)
+            {
+                // EXTCMD, the length is in the next byte
+                v = ReadByteOrThrow(stream, ref absOffset);
+                musicBytes.Add((byte)v);
+                dataLength = v & 0x3f;
+            }
+            else if (v < 0x80)
+                dataLength = (v & 0x3f) * 2; // FM writes
+            else
+                dataLength = 0; // delay
+
+            for (var i = 0; i < dataLength; i++)
+                musicBytes.Add((byte)ReadByteOrThrow(stream, ref absOffset));
         }
         return musicBytes;
     }
